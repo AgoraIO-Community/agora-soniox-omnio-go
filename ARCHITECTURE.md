@@ -40,10 +40,10 @@ Agora Cloud Services
 
 ## Shared Flow
 
-1. `GET /api/get_config` returns app ID, token, channel, user UID, and agent UID.
-2. `POST /api/startAgent` creates a Soniox Omnio agent session (single `mllm` block, no STT/LLM/TTS stages) scoped to the requesting user. The SDK sends `vendor=soniox` with the Omnio model; it routes every `vendor: soniox` MLLM through Agora's preview endpoint with `agora-feature: avatar-actions`. Omnio decides the end of each turn itself, so no `turn_detection` is sent.
+1. `GET /api/get_config` returns app ID, a client token (RTC + RTM only), channel, user UID, and agent UID. Channels over 64 bytes and UIDs over 2147483647 return `400`.
+2. `POST /api/startAgent` starts an ephemeral Soniox Omnio session (`POST /v1/projects/{appid}/sessions/ephemeral`; `pipeline.mode: realtime` with a single `mllm` block, no STT/LLM/TTS stages) scoped to the requesting user. The prompt and greeting are set on the agent. The SDK sends `vendor: soniox` with the Omnio model and the Soniox key as a `byok` credential; because Soniox Omnio is an Early Access provider, it adds `agora-feature: avatar-actions` to the start request. Omnio decides the end of each turn itself, so no `turn_detection` is sent. The response's `agent_id` is the v3 session ID.
 3. The agent joins RTC, publishes audio, and emits transcript events over RTM.
-4. `POST /api/stopAgent` stops the in-memory session or falls back to stateless stop by agent ID through `PreviewRequestOptions(PreviewFeatureSonioxOmnio)` (`AgoraClient.StopAgent` is production-only).
+4. `POST /api/stopAgent` stops the in-memory session handle or falls back to a stateless stop by session ID with `client.Sessions.Stop` (`POST /v1/projects/{appid}/sessions/{id}:stop`, no feature header). `404` and `409` `TaskNotRunning` / `TaskConflict` count as already stopped.
 
 ## API Contract
 
@@ -57,7 +57,7 @@ The frontend always calls `/api/*`. `client/next.config.ts` rewrites those paths
 
 ## Authentication
 
-The Go backend uses app credentials mode with the official Agora Agent Server SDK for Go. Combined RTC + RTM tokens are generated from `AGORA_APP_ID` and `AGORA_APP_CERTIFICATE`, and REST auth is handled by the SDK. The Soniox credential (`SONIOX_API_KEY`, plus optional `SONIOX_VOICE` and `SONIOX_MODEL`) is read by the Go backend only and sent in the `mllm` block. The SDK (`agora-agents-go/v2` v2.18.0 or later) routes every `vendor: soniox` MLLM through Agora's preview endpoint automatically.
+The Go backend uses app credentials mode with the official Agora Agent Server SDK for Go. Client tokens (RTC + RTM only, from `agentkit.GenerateClientToken`) are generated from `AGORA_APP_ID` and `AGORA_APP_CERTIFICATE`, and REST auth is handled by the SDK. The Soniox credential (`SONIOX_API_KEY`, plus optional `SONIOX_VOICE` and `SONIOX_MODEL`) is read by the Go backend only and sent in the `mllm` block as `credential: {mode: byok, fields: {api_key}}`. The SDK (`agora-agents-go/v3` v3.0.0) uses the global host `https://agents.api.agora.io` and adds the `avatar-actions` feature header for Soniox Omnio automatically.
 
 ## References
 
