@@ -1,6 +1,6 @@
 # Agora Agent Service
 
-Gin-based Agora Conversational AI backend using the official Go SDK: `github.com/AgoraIO/agora-agents-go/v2`.
+Gin-based Agora Conversational AI backend using the official Go SDK: `github.com/AgoraIO/agora-agents-go/v3`.
 
 ## Quick Start
 
@@ -96,9 +96,9 @@ agora quickstart env write .
 - `POST /startAgent`
 - `POST /stopAgent`
 
-`/get_config` returns a one-hour combined RTC + RTM token. `/startAgent` launches a single-MLLM agent on Soniox Omnio (`vendors.NewSonioxOmnio`, which sends `vendor: soniox` and defaults to the Soniox Omnio URL; voice from `SONIOX_VOICE`, default `Emma`; model from `SONIOX_MODEL`, unset uses the SDK default `omnio-v1`). The SDK routes every `vendor: soniox` MLLM through Agora's preview endpoint with `agora-feature: avatar-actions`. `/stopAgent` uses the live session when known, otherwise `Agents.Stop` with `PreviewRequestOptions(PreviewFeatureSonioxOmnio)`.
+`/get_config` returns a one-hour client token (`agentkit.GenerateClientToken`, RTC + RTM only; it cannot call the REST API). Channels over 64 bytes and UIDs over 2147483647 return `400`. `/startAgent` starts an ephemeral session (`POST /v1/projects/{appid}/sessions/ephemeral`) with a single-MLLM realtime pipeline on Soniox Omnio (`vendors.NewSonioxOmnio`, which sends `vendor: soniox` and defaults to the Soniox Omnio URL; voice from `SONIOX_VOICE`, default `Emma`; model from `SONIOX_MODEL`, unset uses the SDK default `omnio-v1`). The prompt and greeting are set on the agent. Soniox Omnio is an Early Access provider, so the SDK adds `agora-feature: avatar-actions` to the start request. The returned `agent_id` is the v3 session ID. `/stopAgent` uses the live session handle when known, otherwise `client.Sessions.Stop` by session ID (`POST /v1/projects/{appid}/sessions/{id}:stop`); `404` and `409` `TaskNotRunning` / `TaskConflict` count as already stopped.
 
-Required env: `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE`, `SONIOX_API_KEY` (see `.env.example`). The SDK is `github.com/AgoraIO/agora-agents-go/v2` v2.18.0 or later, which includes Soniox Omnio.
+Required env: `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE`, `SONIOX_API_KEY` (see `.env.example`). The SDK is `github.com/AgoraIO/agora-agents-go/v3` v3.0.0, which uses the global host `https://agents.api.agora.io`.
 
 ### Turn detection
 

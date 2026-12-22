@@ -50,7 +50,7 @@ If RTC's `client.uid` is `0` (never reported), the handler skips. Swapping the t
 
 ## One Token String, Concrete UID
 
-The quickstart deliberately uses `GenerateConvoAIToken` for both RTC and RTM to keep setup simple. That only works after the backend has resolved a concrete user UID. Do not pass `0` through to RTM login or RTM renewal.
+The quickstart deliberately uses one `GenerateClientToken` token (RTC + RTM only) for both RTC and RTM to keep setup simple. That only works after the backend has resolved a concrete user UID. Do not pass `0` through to RTM login or RTM renewal.
 
 ## CORS Is Wide Open
 
@@ -70,7 +70,15 @@ The quickstart deliberately uses `GenerateConvoAIToken` for both RTC and RTM to 
 
 ## Server-Side Agent Flags
 
-RTM delivery, tool enablement, error messages, and data channel settings belong in `server/agent.go`. The browser only consumes the resulting events; it should not invent server-side agent parameters.
+Agent settings (prompt, greeting, MLLM options, lifecycle and transport) belong in `server/agent.go`. The browser only consumes the resulting events; it should not invent server-side agent parameters. The v2-only fields `enable_rtm`, `data_channel`, `enable_metrics`, `enable_error_message`, `enable_string_uid` and `expires_in` do not exist in the v3 API; `server/agent_test.go` fails if any of them is sent.
+
+## Soniox Omnio Is Early Access
+
+- Soniox Omnio runs only as an ephemeral session (`POST /v1/projects/{appid}/sessions/ephemeral`). The SDK rejects saving an Early Access provider as a reusable agent.
+- The SDK detects the provider and adds `agora-feature: avatar-actions` to the start request. Do not add the header by hand.
+- A `400` or `403` on start usually means the project is not entitled to the `avatar-actions` Early Access feature.
+- Stop needs no feature header. `404` and `409` `TaskNotRunning` / `TaskConflict` on stop mean the session is already gone or stopping and are treated as success.
+- The v3 API limits channels to 64 bytes and RTC UIDs to 2147483647; the backend returns `400` for larger values.
 
 ## Toolkit 2.10.0 Migration
 

@@ -8,7 +8,7 @@
 - **Node**: any version the pinned **`pnpm@10.23.0`** supports (root `package.json` `packageManager`).
 - **pnpm** 10.23.0 (enforced by the workspaces config; the root `package.json` is a pnpm workspace).
 - Agora project with App ID + App Certificate and Conversational AI enabled.
-- A Soniox API key. Soniox Omnio is served through Agora's preview endpoint.
+- A Soniox API key. Soniox Omnio is an Early Access provider: the project must be entitled to the `avatar-actions` feature, which the SDK sends as the `agora-feature` header on start.
 
 ## Install
 
@@ -49,7 +49,7 @@ PORT=8000
 | ------------------------ | ----------- | -------- | --------------------------------------------------------------------- |
 | `AGORA_APP_ID`           | Go (server) | Yes      | Loaded in `newAgentService`.                                          |
 | `AGORA_APP_CERTIFICATE`  | Go (server) | Yes      | Loaded in `newAgentService`; never exposed to the browser.            |
-| `SONIOX_API_KEY`         | Go (server) | Yes      | Soniox MLLM `api_key`; add by hand (the Agora CLI does not write it). |
+| `SONIOX_API_KEY`         | Go (server) | Yes      | Soniox MLLM `credential.fields.api_key` (`byok`); add by hand (the Agora CLI does not write it). |
 | `SONIOX_VOICE`           | Go (server) | No       | Soniox MLLM `params.voice`. Default `Emma`.                           |
 | `SONIOX_MODEL`           | Go (server) | No       | Soniox MLLM `params.model`. Unset uses the SDK default `omnio-v1`.   |
 | `PORT`                   | Go (server) | No       | Default `8000` (`main.go`).                                            |

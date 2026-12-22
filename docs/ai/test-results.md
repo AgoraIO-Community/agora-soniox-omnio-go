@@ -41,3 +41,7 @@ Automated end-to-end smoke test on 2026-12-15: **pass**.
 - Routing: the outgoing connection went to `us-west-1-preview.ai.agora.io` (observed through a local CONNECT proxy; the live header and body cannot be observed without a code change). An offline capture of the same `start()` options against v2.18.0 showed `agora-feature: avatar-actions`, `vendor: soniox` and model `omnio-v1` (SDK default), and passed all 15 body checks.
 - Stop through the `/stopAgent` endpoint returned HTTP 200, and the agent reached `STOPPED`.
 - Not covered by the automated run: the browser UI, a real microphone, RTM transcripts in the browser, and mute during an utterance (the manual browser test covered the UI and microphone path).
+
+## 2026-12-22: moved to SDK v3
+
+The repo now uses `github.com/AgoraIO/agora-agents-go/v3` v3.0.0: each start is an ephemeral session (`POST /v1/projects/{appid}/sessions/ephemeral`, `agora-feature: avatar-actions` added by the SDK) and stop-by-ID uses `POST /v1/projects/{appid}/sessions/{id}:stop`. The results above were recorded against SDK v2, which the `v2` branch keeps. `server/agent_test.go` now asserts the v3 requests against a local Platform API stub.

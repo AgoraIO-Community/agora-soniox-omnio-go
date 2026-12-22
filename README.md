@@ -2,7 +2,9 @@
 
 A voice agent on Soniox Omnio, a speech-to-speech model, built with the [Agora Go Agent SDK](https://github.com/AgoraIO/agora-agents-go). A Next.js voice client talks to a Go Gin backend that issues Agora tokens and starts the agent with `vendors.NewSonioxOmnio`. The client shows live transcripts, agent state and latency metrics over RTM. Latency metrics are not yet available for Soniox Omnio sessions, so the latency panel stays empty.
 
-The SDK routes every `vendor: soniox` MLLM, Soniox Omnio included, through Agora's preview endpoint with `agora-feature: avatar-actions`, so no extra code or headers are needed.
+It uses Agora Agents SDK v3 (`github.com/AgoraIO/agora-agents-go/v3`). Each start runs an ephemeral session (`POST /v1/projects/{appid}/sessions/ephemeral`) on the global host, `https://agents.api.agora.io`. Soniox Omnio is an Early Access provider: the SDK detects it and adds the `agora-feature: avatar-actions` header to the start request, so no extra code or headers are needed. Early Access providers run as ephemeral sessions only; the SDK rejects saving them as reusable agents.
+
+The SDK v2 version of this recipe is kept on the [`v2`](https://github.com/AgoraIO-Community/agora-soniox-omnio-go/tree/v2) branch.
 
 ## Prerequisites
 
@@ -63,11 +65,11 @@ The client needs `AGENT_BACKEND_URL` so Next rewrites `/api/*` to the Go backend
 
 ## How it works
 
-1. The browser calls `/api/get_config`. Next rewrites it to Go, which returns the app ID, channel, user UID, agent UID and a combined RTC + RTM token.
+1. The browser calls `/api/get_config`. Next rewrites it to Go, which returns the app ID, channel, user UID, agent UID and a client token from `agentkit.GenerateClientToken` (RTC + RTM only; it cannot call the REST API). Channels over 64 bytes and UIDs over 2147483647 are rejected with `400`.
 2. The browser joins RTC, logs in to RTM and publishes the microphone.
-3. The browser calls `/api/startAgent`. The backend builds the agent with `vendors.NewSonioxOmnio` and starts a session. There is no separate STT, LLM or TTS stage.
-4. Transcripts, agent state, metrics and errors reach the browser over RTM.
-5. `/api/stopAgent` ends the session. If the in-memory session is gone, for example after a restart, the backend stops the agent by ID with the preview request options.
+3. The browser calls `/api/startAgent`. The backend builds the agent with `vendors.NewSonioxOmnio`, sets the prompt and greeting on the agent (`agentkit.WithInstructions`, `agentkit.WithGreeting`) and starts an ephemeral session. The pipeline is `realtime` with a single `mllm` block, and the Soniox key is sent as a `byok` credential. There is no separate STT, LLM or TTS stage. The response's `agent_id` is the v3 session ID.
+4. Transcripts and agent state reach the browser over RTM.
+5. `/api/stopAgent` ends the session through the in-memory session handle. If the handle is gone, for example after a restart, the backend stops the session by ID with `client.Sessions.Stop` (`POST /v1/projects/{appid}/sessions/{id}:stop`). A session that is already gone or stopping (`404`, or `409` `TaskNotRunning` / `TaskConflict`) counts as stopped.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the request flow and [docs/ai/RECIPE.md](./docs/ai/RECIPE.md) for a guide to adding a Soniox Omnio agent to your own Go app.
 
@@ -100,7 +102,7 @@ Deploy `client/` and `server/` separately. Set `AGENT_BACKEND_URL` in the Next.j
 
 - **`make doctor-local` fails:** confirm Go 1.23+ and non-empty values for the three required variables in `server/.env`.
 - **Frontend cannot reach the backend:** confirm the Go service is running and `AGENT_BACKEND_URL` points to it.
-- **Agent does not join:** confirm Conversational AI is enabled on the project and the Soniox API key is valid. A `503` on join usually means the session did not reach the preview endpoint; keep the default Soniox URL.
+- **Agent does not join:** confirm Conversational AI is enabled on the project and the Soniox API key is valid. A `400` or `403` on start usually means the project is not entitled to the `avatar-actions` Early Access feature that Soniox Omnio needs.
 - **Still stuck:** run `agora project doctor --deep`.
 
 ## License

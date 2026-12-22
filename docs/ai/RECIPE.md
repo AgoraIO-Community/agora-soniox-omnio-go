@@ -21,8 +21,8 @@ invariants:
     summary: AGORA_APP_CERTIFICATE and SONIOX_API_KEY stay on the Go server
   - id: uid.concrete-rtm
     summary: RTM login and renewal use concrete non-zero UIDs
-  - id: agent.soniox-preview-route
-    summary: the SDK routes every vendor soniox MLLM through the preview endpoint, and stop-by-ID uses PreviewRequestOptions(PreviewFeatureSonioxOmnio)
+  - id: agent.soniox-early-access
+    summary: Soniox Omnio runs as an ephemeral session; the SDK adds agora-feature avatar-actions on start, and stop-by-ID uses client.Sessions.Stop with no feature header
   - id: audio.mute-sends-silence
     summary: muting sends silence before releasing the mic so Omnio hears the silence that ends the user's turn
 stable_contracts:
@@ -31,7 +31,7 @@ stable_contracts:
   - id: api.config
     summary: GET /api/get_config returns app_id, token, uid, channel_name, and agent_uid
   - id: api.lifecycle
-    summary: POST /api/startAgent starts a session; POST /api/stopAgent stops it by agentId
+    summary: POST /api/startAgent starts a session and returns its v3 session ID as agent_id; POST /api/stopAgent stops it by agentId
   - id: verification.make
     summary: root Make targets are the canonical setup, dev, build, test, and verification interface
 ---
@@ -40,21 +40,21 @@ stable_contracts:
 
 ## Goal
 
-Add a voice agent powered by Soniox Omnio to a Go application. Omnio is a speech-to-speech model: it hears the caller and speaks the reply, with no separate STT, LLM or TTS stage. A Go backend issues Agora tokens and starts the agent in an Agora channel through the Agora Go Agent SDK. A browser client joins the same channel over RTC, publishes the microphone, and receives transcripts, agent state and metrics over RTM.
+Add a voice agent powered by Soniox Omnio to a Go application. Omnio is a speech-to-speech model: it hears the caller and speaks the reply, with no separate STT, LLM or TTS stage. A Go backend issues Agora tokens and starts the agent in an Agora channel through the Agora Go Agent SDK. A browser client joins the same channel over RTC, publishes the microphone, and receives transcripts and agent state over RTM.
 
-This repo is a complete working example: a Gin backend plus a Next.js client. Soniox Omnio is served through Agora's preview endpoint.
+This repo is a complete working example: a Gin backend plus a Next.js client. It uses Agora Agents SDK v3; each start is an ephemeral session, and Soniox Omnio is an Early Access provider (`agora-feature: avatar-actions`, added by the SDK). The SDK v2 version of this recipe is on the `v2` branch.
 
 ## Stack and prerequisites
 
 - Go 1.23 or newer (`server/go.mod` declares `go 1.23.0`).
 - Node.js 22 or newer and pnpm for the example client (`packageManager` is `pnpm@10.23.0`). GNU Make.
-- Go SDK: `github.com/AgoraIO/agora-agents-go/v2` v2.18.0 or later (`SonioxOmnio` ships in v2.18.0). Install it in your own app:
+- Go SDK: `github.com/AgoraIO/agora-agents-go/v3` v3.0.0. Install it in your own app:
 
   ```bash
-  go get github.com/AgoraIO/agora-agents-go/v2@v2.18.0
+  go get github.com/AgoraIO/agora-agents-go/v3@v3.0.0
   ```
 
-- An Agora project with an App ID, an App Certificate and Conversational AI enabled ([Agora Console](https://console.agora.io/)).
+- An Agora project with an App ID, an App Certificate and Conversational AI enabled ([Agora Console](https://console.agora.io/)), entitled to the `avatar-actions` Early Access feature for Soniox Omnio.
 - A Soniox API key.
 
 ## Quick start
@@ -85,7 +85,7 @@ The client needs `AGENT_BACKEND_URL` so Next can rewrite `/api/*` to Go; `make d
 ## Architecture
 
 - [`server/main.go`](../../server/main.go): Gin routes `GET /get_config`, `POST /startAgent`, `POST /stopAgent`, CORS, and `.env` loading.
-- [`server/agent.go`](../../server/agent.go): token generation, validation, the Soniox Omnio agent, session start and stop, and the preview stop fallback.
+- [`server/agent.go`](../../server/agent.go): token generation, validation, the Soniox Omnio agent, ephemeral session start and stop, and the stop-by-session-ID fallback.
 - [`client/next.config.ts`](../../client/next.config.ts): rewrites `/api/*` to `AGENT_BACKEND_URL`.
 - [`client/src/services/api.ts`](../../client/src/services/api.ts): browser calls to `/api/*`.
 - [`client/src/components/LandingPage.tsx`](../../client/src/components/LandingPage.tsx): bootstrap, RTM login and token renewal.
@@ -93,81 +93,93 @@ The client needs `AGENT_BACKEND_URL` so Next can rewrite `/api/*` to Go; `make d
 
 Flow:
 
-1. The browser calls `GET /api/get_config`. Go returns `app_id`, a token, the user `uid`, a channel name and an `agent_uid`.
+1. The browser calls `GET /api/get_config`. Go returns `app_id`, a client token (RTC + RTM only), the user `uid`, a channel name and an `agent_uid`.
 2. The browser joins RTC, logs in to RTM with the same token and user UID, subscribes to the channel, and publishes the microphone.
-3. The browser calls `POST /api/startAgent`. Go builds the Soniox Omnio agent and starts a session.
-4. The agent joins the channel. Transcripts, agent state, metrics and errors reach the browser over RTM.
+3. The browser calls `POST /api/startAgent`. Go builds the Soniox Omnio agent and starts an ephemeral session (`POST /v1/projects/{appid}/sessions/ephemeral`). The response's `agent_id` is the v3 session ID.
+4. The agent joins the channel. Transcripts and agent state reach the browser over RTM.
 5. On hangup the browser calls `POST /api/stopAgent` with the `agentId`.
 
 ## How the agent is configured
 
 ### Generate RTC + RTM tokens
 
-One token from `GenerateConvoAIToken` carries both RTC and RTM privileges. The UID must be concrete and non-zero, because RTM login is bound to it ([`server/agent.go`](../../server/agent.go)):
+One client token from `GenerateClientToken` carries both RTC and RTM privileges; it cannot call the Conversational AI REST API. The UID must be concrete and non-zero, because RTM login is bound to it. `expiry` is one hour ([`server/agent.go`](../../server/agent.go)):
 
 ```go
-expiry, err := agentkit.ExpiresInHours(1)
-token, err := agentkit.GenerateConvoAIToken(agentkit.GenerateConvoAITokenOptions{
-	AppID:          s.appID,
-	AppCertificate: s.certificate,
-	ChannelName:    channelName,
-	UID:            userUID,
-	TokenExpire:    expiry,
-})
+	// RTC + RTM only: the client joins the channel and reads agent events over RTM,
+	// but this token cannot call the Conversational AI REST API.
+	token, err := agentkit.GenerateClientToken(agentkit.GenerateClientTokenOptions{
+		AppID:          s.appID,
+		AppCertificate: s.certificate,
+		ChannelName:    channelName,
+		UID:            strconv.Itoa(userUID),
+		TokenExpire:    expiry,
+	})
 ```
 
 Create the SDK client once at startup:
 
 ```go
-agoraClient := agentkit.NewAgoraClient(agentkit.AgoraClientOptions{
-	Area:           option.AreaUS,
-	AppID:          appID,
-	AppCertificate: certificate,
-})
+	// Area is optional. The default uses the global host, https://agents.api.agora.io.
+	agoraClient := agentkit.NewAgoraClient(agentkit.AgoraClientOptions{
+		AppID:          appID,
+		AppCertificate: certificate,
+	})
 ```
 
 ### Build and start the agent
 
-```go
-agent := agentkit.NewAgent(
-	s.sessionClient,
-	// RTM delivers transcripts, agent state, metrics and errors to the browser.
-	agentkit.WithAdvancedFeatures(&agentkit.AdvancedFeatures{
-		EnableRtm: &enableRTM,
-	}),
-	agentkit.WithParameters(&agentkit.SessionParams{
-		DataChannel:        &dataChannel, // "rtm"
-		EnableErrorMessage: &enableErrorMessage,
-		EnableMetrics:      &enableMetrics,
-	}),
-).WithMllm(vendors.NewSonioxOmnio(vendors.SonioxOmnioOptions{
-	APIKey:          s.sonioxAPIKey,
-	Voice:           s.sonioxVoice, // default "Emma"
-	Model:           s.sonioxModel, // empty uses the SDK default "omnio-v1"
-	Instructions:    emmaPrompt,
-	GreetingMessage: s.greeting,
-}))
+The prompt and greeting are set on the agent, not on the MLLM vendor:
 
-session := agent.CreateSession(agentkit.CreateSessionOptions{
-	Channel:         channelName,
-	AgentUID:        strconv.Itoa(agentUID),
-	RemoteUIDs:      []string{strconv.Itoa(userUID)},
-	EnableStringUID: &enableStringUID, // false
-	IdleTimeout:     &idleTimeout,     // 30 seconds
-	ExpiresIn:       expiresIn,
-})
-agentID, err := session.Start(ctx)
+```go
+func (s *agentService) agent() *agentkit.Agent {
+	// SonioxOmnio fills in the Soniox URL and sends `vendor: soniox`. Soniox
+	// Omnio is an early access provider: the SDK runs it as an ephemeral session
+	// and adds the `agora-feature: avatar-actions` header to the start request.
+	// Omnio decides the end of each turn itself, so no turn_detection is sent.
+	return agentkit.NewAgent(
+		s.sessionClient,
+		agentkit.WithInstructions(emmaPrompt),
+		agentkit.WithGreeting(s.greeting),
+	).WithMllm(vendors.NewSonioxOmnio(vendors.SonioxOmnioOptions{
+		APIKey: s.sonioxAPIKey,
+		Voice:  s.sonioxVoice,
+		Model:  s.sonioxModel,
+	}))
+}
 ```
 
-`enableRTM`, `enableErrorMessage` and `enableMetrics` are `true`, and `dataChannel` is `agentkit.ParametersDataChannel("rtm")`. Keep the returned `agentID`; the client needs it to stop the session. This repo also keeps the `session` in memory, keyed by agent ID.
+```go
+	idleTimeout := 30
+	maxDuration := 3600 // hard stop after one hour (seconds)
+
+	// An ephemeral session runs this configuration once without saving it.
+	session := s.agent().CreateSession(agentkit.CreateSessionOptions{
+		Channel:       channelName,
+		AgentUID:      strconv.Itoa(agentUID),
+		RemoteUIDs:    []string{strconv.Itoa(userUID)},
+		IdleTimeout:   &idleTimeout,
+		MaxDuration:   &maxDuration,
+		AudioScenario: "chorus", // web client → ultra-low-latency chorus profile
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Start returns the session ID, which /stopAgent needs.
+	agentID, err := session.Start(ctx)
+```
+
+Keep the returned session ID; the client needs it (as `agent_id`) to stop the session. This repo also keeps the `session` in memory, keyed by that ID. The backend rejects channels over 64 bytes and UIDs over 2147483647 before starting.
 
 ### What the SDK does for you
 
 - It sends `vendor: soniox` with the Soniox Omnio URL `wss://interactions-rt.soniox.com/v1/interactions-websocket`. You do not set it.
 - `Model` defaults to `omnio-v1` and `Voice` to `Emma`. The demo passes `SONIOX_MODEL` only when it is set.
-- It sets `advanced_features.enable_mllm`.
-- It routes every `vendor: soniox` MLLM, for the whole session lifecycle, through Agora's preview endpoint with `agora-feature: avatar-actions`. The model and URL play no part. No headers or extra code are needed for start.
-- `Voice` is sent as `mllm.params.voice`. `Instructions` becomes the system message and `GreetingMessage` is spoken when the agent joins.
+- It builds a `pipeline.mode: realtime` pipeline with a single `mllm` block and sends the Soniox key as `credential: {mode: byok, fields: {api_key}}`. `Voice` is sent as `mllm.params.voice`.
+- It posts the session to `POST /v1/projects/{appid}/sessions/ephemeral` on the global host `https://agents.api.agora.io`. Soniox Omnio is an Early Access provider, so the SDK adds `agora-feature: avatar-actions` to the start request. No headers or extra code are needed. Early Access providers run as ephemeral sessions only; the SDK rejects saving them as reusable agents.
+- `WithInstructions` becomes `agent.instructions`, and `WithGreeting` is spoken when the agent joins.
+- `IdleTimeout` and `MaxDuration` become `lifecycle.idle_timeout_ms` (30000) and `lifecycle.max_duration_ms` (3600000). The transport is `{type: rtc, channel, uid, subscribe_uids, token}` with `audio_scenario: "chorus"`.
 
 ### Turn detection and language
 
@@ -177,25 +189,21 @@ Soniox Omnio decides the end of each turn itself. The SDK sends no `turn_detecti
 
 Caller transcripts arrive once per completed turn. Agent transcripts stream per sentence. The client uses `AgoraVoiceAI.init({ rtcEngine, rtmEngine, renderMode: TranscriptHelperMode.TEXT })` from `agora-agent-client-toolkit`, then listens for `TRANSCRIPT_UPDATED`, `AGENT_STATE_CHANGED`, `AGENT_METRICS`, `MESSAGE_ERROR` and `AGENT_ERROR`, and calls `ai.subscribeMessage(channel)`. Map speakers by the actual UIDs, not heuristics.
 
-### Stop by agent ID
+### Stop by session ID
 
-`session.Stop` is tried first. If the in-memory session is gone, for example after a restart, stop by ID. `client.StopAgent` targets production only and does not know preview agents, so call `Agents.Stop` with a ConvoAI token and the preview request options:
+`session.Stop` is tried first. If the in-memory session is gone, for example after a restart, stop by session ID with `client.Sessions.Stop` (`POST /v1/projects/{appid}/sessions/{id}:stop`). No feature header is needed after start. A session that is already gone or stopping counts as stopped:
 
 ```go
-token, err := agentkit.GenerateConvoAIToken(agentkit.GenerateConvoAITokenOptions{
-	AppID:          p.client.AppID(),
-	AppCertificate: p.client.AppCertificate(),
-	ChannelName:    "stop",
-	UID:            0,
-})
-opts := append([]option.RequestOption{option.WithToken(token)},
-	p.client.PreviewRequestOptions(agentkit.PreviewFeatureSonioxOmnio)...)
-err = p.client.Agents.Stop(ctx, &Agora.StopAgentsRequest{Appid: p.client.AppID(), AgentID: agentID}, opts...)
-var apiErr *core.APIError
-if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-	return nil // already stopped
+func (s v3SessionStopper) Stop(ctx context.Context, sessionID string) error {
+	_, err := s.client.Sessions.Stop(ctx, sessionID)
+	if sessionAlreadyStopped(err) {
+		return nil
+	}
+	return err
 }
 ```
+
+`sessionAlreadyStopped` returns true for `404` `TaskNotFound` and for `409` with reason `TaskNotRunning` or `TaskConflict`.
 
 ### Client side
 
@@ -213,10 +221,10 @@ The browser calls these through Next at `/api/*`. Go serves them without the `/a
 | Endpoint | Request | Response |
 | -------- | ------- | -------- |
 | `GET /api/get_config?channel=&uid=` | Both optional. A missing channel gets a generated name; a `uid` of 0 or less gets a random UID. | `{ code, msg, data: { app_id, token, uid, channel_name, agent_uid } }` |
-| `POST /api/startAgent` | `{ channelName, rtcUid, userUid }` | `{ code, msg, data: { agent_id, channel_name, status } }` |
+| `POST /api/startAgent` | `{ channelName, rtcUid, userUid }` | `{ code, msg, data: { agent_id, channel_name, status } }` (`agent_id` is the v3 session ID) |
 | `POST /api/stopAgent` | `{ agentId }` | `{ code, msg }` |
 
-Validation errors return 400 with `{ "detail": "..." }` (empty `channelName`, `rtcUid` or `userUid` at 0 or less, empty `agentId`). If the server is missing configuration, every route returns 500.
+Validation errors return 400 with `{ "detail": "..." }` (empty `channelName`, `rtcUid` or `userUid` at 0 or less, empty `agentId`, a channel over 64 bytes, or a UID over 2147483647). If the server is missing configuration, every route returns 500.
 
 ## Customize
 
@@ -225,11 +233,11 @@ Validation errors return 400 with `{ "detail": "..." }` (empty `channelName`, `r
 | Voice and model | `SONIOX_VOICE` and `SONIOX_MODEL` in `server/.env`. |
 | Persona and greeting | `emmaPrompt` and `defaultGreeting` in `server/agent.go`. |
 | Language | `SingleLanguage`, `InitialLanguage` and `LanguageHints` on `vendors.SonioxOmnioOptions`. |
-| RTM, metrics, idle timeout, expiry | `WithParameters`, `WithAdvancedFeatures` and `CreateSessionOptions` in `server/agent.go`. |
+| Idle timeout, max duration, audio scenario | `CreateSessionOptions` in `start` in `server/agent.go`. |
 | Request or response fields | `server/main.go`, `client/src/services/api.ts` and `client/scripts/verify-api-contracts.ts`. Change all three together. |
 | UI | `client/src/components/`, `client/src/lib/conversation.ts`, `client/src/types/conversation.ts`. |
 
-Update `server/agent_test.go` and `server/main_test.go` when you change validation or the agent options.
+Update `server/agent_test.go` and `server/main_test.go` when you change validation or the agent options. `server/agent_test.go` runs the real SDK against a local Platform API stub (`AGORA_AGENTS_V3_BASE_URL`) and asserts the exact v3 request.
 
 ## Verify
 
@@ -245,17 +253,19 @@ These need no live credentials. For a live check, put real values in `server/.en
 
 ## Gotchas
 
-- Keep the Soniox Omnio URL on the SDK default. Routing does not depend on the model or URL: the SDK routes every `vendor: soniox` MLLM through Agora's preview endpoint with `agora-feature: avatar-actions`.
-- Stop-by-ID must use `PreviewRequestOptions(agentkit.PreviewFeatureSonioxOmnio)` plus a ConvoAI token. `AgoraClient.StopAgent` is production-only and cannot find a preview agent.
+- Keep the Soniox Omnio URL on the SDK default. The SDK detects Soniox Omnio as an Early Access provider and adds `agora-feature: avatar-actions` to the start request; do not add it by hand.
+- Soniox Omnio runs as an ephemeral session only. The SDK rejects saving an Early Access provider as a reusable agent.
+- Stop-by-ID uses `client.Sessions.Stop` with the session ID and needs no feature header. `404` and `409` `TaskNotRunning` / `TaskConflict` mean the session is already stopped.
+- Do not send the v2-only fields `enable_rtm`, `data_channel`, `enable_metrics`, `enable_error_message`, `enable_string_uid` or `expires_in`. They do not exist in the v3 API; `MaxDuration` (`lifecycle.max_duration_ms`) replaces `expires_in`.
 - Keep `AGORA_APP_CERTIFICATE` and `SONIOX_API_KEY` on the server. Never put them in `client/` or `NEXT_PUBLIC_*` variables.
 - Tokens: the user UID must be non-zero for RTM. Tokens last one hour in this repo; renew RTC and RTM before expiry.
-- `idle_timeout` is 30 seconds here (`IdleTimeout` in `CreateSessionOptions`). It is how long the session may sit idle before the service ends it, so an abandoned call ends on its own. Raise it if quiet pauses should not end the call.
+- The idle timeout is 30 seconds here (`IdleTimeout` in `CreateSessionOptions`, sent as `lifecycle.idle_timeout_ms`). It is how long the session may sit idle before the service ends it, so an abandoned call ends on its own. Raise it if quiet pauses should not end the call.
 - There is no STT, LLM or TTS configuration. Do not add one next to the MLLM.
 - Omnio decides the end of turn itself. Do not send `turn_detection` or `input_audio_transcription`.
 - Do not add `client/app/api/**/route.ts`. Route handlers shadow the rewrites and `make verify` fails.
 - `AGENT_BACKEND_URL` must be set for the client, or every `/api/*` call returns 404.
 - CORS allows all origins in this demo. Restrict it before exposing the Go service publicly.
-- The Conversational AI preview endpoint must be reachable from your Agora project. A `503` on join usually means the session did not reach the preview endpoint.
+- Your Agora project must be entitled to the `avatar-actions` Early Access feature. A `400` or `403` on start usually means it is not.
 - Soniox Omnio ends the user's turn when it hears silence, so a mute control must not stop or unpublish the mic track immediately. Send silence first (`track.setVolume(0)` for about 1.5 s), then call `track.setEnabled(false)` to release the device. Otherwise the user's turn never ends if they mute mid-sentence, because Omnio never hears the silence. Clear the pending release timer on unmute and on unmount. Do not unpublish to mute. See `client/src/components/ConversationComponent.tsx`:
 
 ```ts

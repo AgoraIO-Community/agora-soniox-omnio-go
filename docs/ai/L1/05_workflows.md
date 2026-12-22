@@ -19,13 +19,12 @@
 
 Edit `server/agent.go`:
 
-- **Prompt:** modify the `emmaPrompt` constant.
-- **Greeting:** change `defaultGreeting` in `server/agent.go`.
+- **Prompt:** modify the `emmaPrompt` constant (sent as `agent.instructions` via `agentkit.WithInstructions`).
+- **Greeting:** change `defaultGreeting` in `server/agent.go` (sent via `agentkit.WithGreeting`).
 - **Voice and model:** set `SONIOX_VOICE` / `SONIOX_MODEL` in `server/.env` (sent as `mllm.params.voice` / `mllm.params.model`).
-- **MLLM:** change `vendors.NewSonioxOmnio(...)` options (it sends `vendor: soniox`). The SDK defaults the URL and model (`omnio-v1`); routing does not depend on either, because the SDK routes every `vendor: soniox` MLLM through Agora's preview endpoint with `agora-feature: avatar-actions`. Other Soniox session fields can go in `Params`. To pin the language set `SingleLanguage` / `InitialLanguage`; Omnio answers in the caller's language otherwise.
-- **Stop path:** the by-ID fallback is `previewStopper` (`PreviewRequestOptions`), not `AgoraClient.StopAgent`.
-- **Agent parameters:** edit `agentkit.WithParameters(...)` / `WithAdvancedFeatures(...)` for server-side RTM data channel, error messages, and metrics.
-- **Session:** edit `agentkit.CreateSessionOptions{...}` fields like `IdleTimeout`, `ExpiresIn`, and `EnableStringUID`.
+- **MLLM:** change `vendors.NewSonioxOmnio(...)` options in `agent()` (it sends `vendor: soniox`). The SDK defaults the URL and model (`omnio-v1`). Soniox Omnio is an Early Access provider, so the SDK adds `agora-feature: avatar-actions` to the start request itself; add no headers by hand. Other Soniox session fields can go in `Params`. To pin the language set `SingleLanguage` / `InitialLanguage`; Omnio answers in the caller's language otherwise.
+- **Stop path:** the in-memory session handle comes first; the by-ID fallback is `v3SessionStopper`, which calls `client.Sessions.Stop` (`POST /v1/projects/{appid}/sessions/{id}:stop`).
+- **Session:** edit `agentkit.CreateSessionOptions{...}` fields in `start`: `IdleTimeout` (30), `MaxDuration` (3600 seconds) and `AudioScenario` (`"chorus"`).
 
 After editing, run `make fmt` and `make verify-backend`.
 
@@ -62,7 +61,7 @@ make dev
 
 ## Token Renewal
 
-The browser receives `token-privilege-will-expire` from RTC and calls `getConfig()` twice — once with the RTC `client.uid`, once with the stored `agoraData.uid`. The Go backend re-issues RTM-capable RTC tokens via `agentkit.GenerateConvoAIToken`. If a request passes `uid=0`, the backend generates a non-zero UID because Agora RTC treats `0` as auto-assign but RTM token subjects cannot use `0`.
+The browser receives `token-privilege-will-expire` from RTC and calls `getConfig()` twice — once with the RTC `client.uid`, once with the stored `agoraData.uid`. The Go backend re-issues RTC + RTM client tokens via `agentkit.GenerateClientToken`. If a request passes `uid=0`, the backend generates a non-zero UID because Agora RTC treats `0` as auto-assign but RTM token subjects cannot use `0`.
 
 ## Update Module Guides After Behavior Changes
 

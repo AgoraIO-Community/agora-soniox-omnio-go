@@ -21,15 +21,15 @@
 
 ## Voice Session Lifecycle
 
-1. `LandingPage` calls `getConfig()` → `GET /api/get_config` → Gin returns `data: { app_id, token, uid, channel_name, agent_uid }`.
+1. `LandingPage` calls `getConfig()` → `GET /api/get_config` → Gin returns `data: { app_id, token, uid, channel_name, agent_uid }`. The token is a client token (RTC + RTM only).
 2. In parallel:
-   - `startAgent(channel_name, Number(agent_uid), Number(uid))` → `POST /api/startAgent` → Gin starts the managed agent.
+   - `startAgent(channel_name, Number(agent_uid), Number(uid))` → `POST /api/startAgent` → Gin starts an ephemeral agent session; `agent_id` in the response is the v3 session ID.
    - `new AgoraRTM.RTM(appId, uid).login({ token })` → `subscribe(channel_name)`.
 3. `ConversationComponent` mounts inside a dynamic `AgoraRTCProvider` (client held in `useRef` for StrictMode safety) and:
    - `useJoin` joins the RTC channel.
    - `AgoraVoiceAI.init({ rtcEngine, rtmEngine: rtmClient })` wires transcripts, state, metrics.
    - `subscribeMessage(channel_name)` opens the toolkit's RTM channel for events.
-4. End: `stopAgent(agentId)` → `POST /api/stopAgent` → Gin stops the agent. `rtmClient.logout()` follows.
+4. End: `stopAgent(agentId)` → `POST /api/stopAgent` → Gin stops the session. `rtmClient.logout()` follows.
 5. Renewal: on RTC `token-privilege-will-expire`, the client fetches `getConfig()` twice (once for RTC `client.uid`, once for the stored `agoraData.uid`) and renews RTC + RTM separately.
 
 ## How `/api/*` Reaches Gin
@@ -63,20 +63,20 @@ If `AGENT_BACKEND_URL` is unset/empty, **no rewrites register** — the client c
 
 `server/agent.go`:
 
-- `agentService` holds the `agentkit.AgoraClient` built with `option.AreaUS` plus app ID / app certificate credentials.
-- `generateConfig(channel, uid)` treats missing, zero, and negative UIDs as "generate a usable UID", then calls `agentkit.GenerateConvoAIToken` with `ExpiresInHours(1)`.
-- `start(...)` constructs `agentkit.NewAgent(...)` with `WithMllm(vendors.NewSonioxOmnio(...))`, server-side RTM/error parameters, then `agent.CreateSession(...)` + `session.Start(ctx)`.
-- `stop(agentId)` ends the session via the SDK; the fallback `previewStopper` calls `Agents.Stop` with `PreviewRequestOptions(PreviewFeatureSonioxOmnio)`.
+- `agentService` holds the `agentkit.AgoraClient` built from app ID / app certificate credentials. No `Area` is set, so the SDK uses the global host `https://agents.api.agora.io`.
+- `generateConfig(channel, uid)` treats missing, zero, and negative UIDs as "generate a usable UID", rejects channels over 64 bytes and UIDs over 2147483647, then calls `agentkit.GenerateClientToken` (RTC + RTM only) with a one-hour expiry.
+- `agent()` constructs `agentkit.NewAgent(...)` with `WithInstructions(emmaPrompt)`, `WithGreeting(...)` and `WithMllm(vendors.NewSonioxOmnio(...))`. `start(...)` validates the request, then calls `s.agent().CreateSession(...)` + `session.Start(ctx)`, which posts an ephemeral session (`POST /v1/projects/{appid}/sessions/ephemeral`) with `agora-feature: avatar-actions`.
+- `stop(agentId)` ends the session via the in-memory handle; the fallback `v3SessionStopper` calls `client.Sessions.Stop` by session ID (`POST /v1/projects/{appid}/sessions/{id}:stop`). `sessionAlreadyStopped` treats `404` and `409` `TaskNotRunning` / `TaskConflict` as success.
 
 ## Agent Defaults (server/agent.go)
 
 | Stage | Vendor           | Config highlights |
 | ----- | ---------------- | ----------------- |
-| MLLM  | `SonioxOmnio` (sends `vendor: soniox`) | SDK default: `URL: wss://interactions-rt.soniox.com/v1/interactions-websocket`; set by the demo: `Voice: $SONIOX_VOICE` (default `Emma`), `Model: $SONIOX_MODEL` (unset uses the SDK default `omnio-v1`), system message (Emma prompt), greeting |
+| MLLM  | `SonioxOmnio` (sends `vendor: soniox`) | SDK default: `URL: wss://interactions-rt.soniox.com/v1/interactions-websocket`; set by the demo: `APIKey: $SONIOX_API_KEY` (sent as `credential: {mode: byok}`), `Voice: $SONIOX_VOICE` (default `Emma`), `Model: $SONIOX_MODEL` (unset uses the SDK default `omnio-v1`) |
 
-No STT, LLM, or TTS config is set, and no `turn_detection` is sent (Omnio decides end of turn itself); the MLLM handles speech-to-speech. The SDK routes every `vendor: soniox` MLLM through Agora's preview endpoint with `agora-feature: avatar-actions`.
+The Emma prompt and the greeting are set on the agent (`agentkit.WithInstructions`, `agentkit.WithGreeting`), not on the MLLM vendor. The pipeline is `pipeline.mode: realtime` with a single `mllm` block: no STT, LLM, or TTS config is set, and no `turn_detection` is sent (Omnio decides end of turn itself). Soniox Omnio is an Early Access provider: the SDK runs it as an ephemeral session and adds `agora-feature: avatar-actions` to the start request.
 
-Agent parameters: `DataChannel: "rtm"`, `EnableErrorMessage: true`, `EnableMetrics: true`. Advanced features: `EnableRtm: true`. Session options: `IdleTimeout: 30`, `ExpiresIn: ExpiresInHours(1)`, `EnableStringUID: false`.
+Session options: `IdleTimeout: 30` (`lifecycle.idle_timeout_ms: 30000`), `MaxDuration: 3600` seconds (`lifecycle.max_duration_ms: 3600000`), `AudioScenario: "chorus"` (`transport.audio_scenario`). Transport: `{type: rtc, channel, uid (agent UID), subscribe_uids [user UID], token}`.
 
 ## Why This Shape
 
